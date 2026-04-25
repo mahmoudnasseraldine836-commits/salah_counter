@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>عداد الصلاة على النبي</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#1a5f4a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="عداد الصلاة">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <style>
+        /* نفس الأنماط السابقة مع تحسين للهاتف */
+        *{box-sizing:border-box;font-family:'Segoe UI',Tahoma,system-ui,sans-serif;}
+        body{background:linear-gradient(145deg,#0b3b2f,#1a5f4a);min-height:100vh;display:flex;justify-content:center;align-items:center;margin:0;padding:16px;}
+        .card{background:#fffff0;border-radius:48px;padding:24px 20px 32px;max-width:600px;width:100%;text-align:center;box-shadow:0 25px 45px rgba(0,0,0,0.3);}
+        h1{color:#2c5e2e;font-size:1.7rem;margin-bottom:8px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;}
+        .counter-number{font-size:5rem;font-weight:800;color:#1f543e;background:#fef7e0;border-radius:60px;padding:12px;margin:16px 0;box-shadow:inset 0 0 6px rgba(0,0,0,0.05),0 8px 18px rgba(0,0,0,0.1);}
+        button{font-size:1.1rem;font-weight:bold;padding:10px 20px;margin:6px;border:none;border-radius:50px;cursor:pointer;background:#2c5e2e;color:white;transition:0.2s;}
+        button:active{transform:scale(0.96);}
+        .stop-btn{background:#aa3e2c;}
+        .reset-btn{background:#7a5a3a;}
+        .status{background:#e2ddc7;border-radius:32px;padding:10px;margin:12px 0;font-weight:bold;font-size:0.9rem;}
+        .debug{background:#2d2b26;color:#bada55;font-family:monospace;font-size:0.7rem;padding:8px;border-radius:20px;text-align:left;direction:ltr;max-height:160px;overflow-y:auto;margin-top:10px;}
+        .tip{background:#f9eec1;border-right:4px solid #e67e22;padding:8px 12px;font-size:0.85rem;margin-bottom:15px;border-radius:20px;text-align:right;}
+        footer{font-size:0.7rem;margin-top:16px;color:#5f5a4a;}
+    </style>
+</head>
+<body>
+<div class="card">
+    <h1>📿 الصلاة على النبي ﷺ 🎙️</h1>
+    <div class="counter-number" id="counterDisplay">0</div>
+    <div>
+        <button id="startBtn">🎤 بدء الاستماع</button>
+        <button id="stopBtn" class="stop-btn">⏹️ إيقاف</button>
+        <button id="resetBtn" class="reset-btn">🔄 إعادة ضبط</button>
+    </div>
+    <div class="status" id="statusMsg">⚡ اضغط "بدء الاستماع" واسمح بالميكروفون</div>
+    <div class="tip">
+        🗣️ قل بصوت واضح: <strong>"اللهم صلي على محمد وال محمد"</strong><br>
+        • قل <strong>"إيقاف"</strong> لإنهاء العد.<br>
+        • 📲 يمكنك تثبيت هذا التطبيق على هاتفك: اضغط "القائمة" → "تثبيت التطبيق".
+    </div>
+    <div class="debug" id="debugArea">📌 سجل الأحداث</div>
+    <footer>✅ يمنع التكرار السريع | أمر "إيقاف" صوتي</footer>
+</div>
+
+<script>
+    (function(){
+        const counterDisplay = document.getElementById("counterDisplay");
+        const startBtn = document.getElementById("startBtn");
+        const stopBtn = document.getElementById("stopBtn");
+        const resetBtn = document.getElementById("resetBtn");
+        const statusMsg = document.getElementById("statusMsg");
+        const debugArea = document.getElementById("debugArea");
+
+        let count = 0;
+        let recognition = null;
+        let isListening = false;
+        let autoRestart = true;
+
+        let lastAcceptedText = "", lastAcceptedTime = 0;
+        const DUPLICATE_DELAY_MS = 2000;
+        let recentAccepted = [];
+
+        function isDuplicate(cleanText) {
+            const now = Date.now();
+            if (lastAcceptedText === cleanText && (now - lastAcceptedTime) < DUPLICATE_DELAY_MS) return true;
+            for(let item of recentAccepted) if(item.text === cleanText && (now - item.time) < DUPLICATE_DELAY_MS) return true;
+            return false;
+        }
+        function addToRecent(cleanText) {
+            const now = Date.now();
+            lastAcceptedText = cleanText; lastAcceptedTime = now;
+            recentAccepted.push({text:cleanText, time:now});
+            if(recentAccepted.length>5) recentAccepted.shift();
+        }
+        function debugLog(msg) {
+            const p = document.createElement("div");
+            p.textContent = new Date().toLocaleTimeString() + " - " + msg;
+            debugArea.appendChild(p);
+            debugArea.scrollTop = debugArea.scrollHeight;
+            console.log(msg);
+        }
+        function updateUI(){ counterDisplay.innerText = count; }
+
+        function isSalatOnNabi(text){
+            const lower = text.toLowerCase();
+            return /اللهم\s*صلي\s*على\s*محمد\s*وال\s*محمد|اللهم\s*صلي\s*على\s*محمد\s*وآل\s*محمد|صل[َّى]?\s*على\s*(محمد|النبي|سيدنا\s*محمد)|صلى\s*الله\s*عليه\s*وسلم|اللهم\s*صل\s*على\s*(محمد|سيدنا\s*محمد)/i.test(lower);
+        }
+        function isStopCommand(text){
+            const lower = text.trim().toLowerCase();
+            return ["ايقاف","إيقاف","توقف","قف","stop"].some(w=> lower===w || lower.includes(w));
+        }
+        function processText(spokenText){
+            const clean = spokenText.trim().toLowerCase();
+            if(isStopCommand(clean)){
+                debugLog("🛑 أمر إيقاف -> توقف");
+                stopListening();
+                return;
+            }
+            if(!isSalatOnNabi(clean)){
+                debugLog(`❌ لا يحتسب: "${spokenText.substring(0,50)}"`);
+                return;
+            }
+            if(isDuplicate(clean)){
+                debugLog(`⚠️ تكرار سريع: "${spokenText.substring(0,40)}"`);
+                return;
+            }
+            count++;
+            updateUI();
+            addToRecent(clean);
+            debugLog(`✅ +1 (${count}) : "${spokenText.substring(0,60)}"`);
+            statusMsg.innerHTML = `🟢 صلاة! العدد: ${count}`;
+            setTimeout(()=>{ if(isListening) statusMsg.innerHTML = "🎙️ يستمع..."; },1200);
+        }
+
+        function stopListening(){
+            autoRestart = false;
+            if(recognition && isListening) try{ recognition.stop(); }catch(e){}
+            isListening = false;
+            statusMsg.innerHTML = "🛑 توقف الاستماع";
+            debugLog("تم الإيقاف.");
+        }
+
+        async function requestMicrophonePermission(){
+            try{
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                stream.getTracks().forEach(t=>t.stop());
+                debugLog("✅ إذن الميكروفون.");
+                return true;
+            }catch(err){
+                debugLog(`❌ فشل الإذن: ${err.message}`);
+                statusMsg.innerHTML = "🚫 لا يمكن الوصول للميكروفون. امنح الإذن.";
+                return false;
+            }
+        }
+
+        function initRecognition(){
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if(!SpeechRecognition){
+                debugLog("💥 التعرف الصوتي غير مدعوم.");
+                statusMsg.innerHTML = "⚠️ استخدم متصفحاً يدعم التعرف الصوتي (Chrome).";
+                return null;
+            }
+            const recog = new SpeechRecognition();
+            recog.continuous = true;
+            recog.interimResults = true;
+            recog.lang = "ar-SA";
+            recog.maxAlternatives = 1;
+
+            let lastFinal = "", lastFinalTime=0;
+            recog.onresult = (event)=>{
+                let finalText = null;
+                for(let i=event.resultIndex;i<event.results.length;i++){
+                    if(event.results[i].isFinal){
+                        finalText = event.results[i][0].transcript;
+                        break;
+                    }
+                }
+                if(!finalText) return;
+                const now = Date.now();
+                if(lastFinal === finalText && (now-lastFinalTime)<500){
+                    debugLog(`⏩ تجاهل نتيجة مكررة`);
+                    return;
+                }
+                lastFinal = finalText;
+                lastFinalTime = now;
+                debugLog(`🎤 سمعنا: "${finalText}"`);
+                processText(finalText);
+            };
+            recog.onstart = ()=>{ isListening=true; debugLog("بدأ الاستماع"); statusMsg.innerHTML="🎙️ يستمع..."; };
+            recog.onerror = (e)=>{
+                debugLog(`⚠️ خطأ: ${e.error}`);
+                if(e.error==="not-allowed"){ statusMsg.innerHTML="❌ ممنوع الميكروفون."; isListening=false; autoRestart=false; }
+                else if(e.error==="no-speech") statusMsg.innerHTML="🔇 لم يتم سماع صوت.";
+                else statusMsg.innerHTML=`⚠️ خطأ: ${e.error}`;
+            };
+            recog.onend = ()=>{
+                debugLog("انتهى الاستماع");
+                if(autoRestart && isListening){
+                    debugLog("إعادة تشغيل تلقائي...");
+                    try{ recog.start(); }catch(e){ debugLog(`فشل: ${e.message}`); isListening=false; }
+                }else{
+                    isListening=false;
+                    if(!autoRestart) statusMsg.innerHTML="🛑 متوقف. اضغط بدء.";
+                    else statusMsg.innerHTML="⏸️ متوقف.";
+                }
+            };
+            return recog;
+        }
+
+        async function startListening(){
+            if(isListening && recognition){ debugLog("نشط بالفعل"); return; }
+            const ok = await requestMicrophonePermission();
+            if(!ok) return;
+            if(recognition) try{ recognition.abort(); }catch(e){}
+            recognition = initRecognition();
+            if(!recognition) return;
+            autoRestart = true;
+            try{
+                recognition.start();
+                debugLog("بدء التشغيل");
+            }catch(err){
+                debugLog(`فشل start: ${err.message}`);
+                statusMsg.innerHTML = "⚠️ تعذر البدء.";
+                isListening=false;
+            }
+        }
+
+        function resetCounter(){
+            count=0;
+            updateUI();
+            debugLog("إعادة ضبط العداد");
+            statusMsg.innerHTML = "🧹 تم التصفير";
+            setTimeout(()=>{
+                if(isListening) statusMsg.innerHTML="🎙️ يستمع...";
+                else statusMsg.innerHTML="⏸ في انتظار البدء";
+            },1500);
+        }
+
+        startBtn.onclick = startListening;
+        stopBtn.onclick = stopListening;
+        resetBtn.onclick = resetCounter;
+
+        debugLog("✅ التطبيق جاهز للتثبيت على الهاتف");
+        statusMsg.innerHTML = "⚡ اضغط بدء واسمح بالميكروفون";
+    })();
+</script>
+<script>
+  if('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js');
+  }
+</script>
+</body>
+</html>
